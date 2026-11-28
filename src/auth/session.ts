@@ -218,11 +218,11 @@ export class Session {
     const query = createBankingQueryClient();
     this.scope = { abort, query };
     const api = this.deps.api;
-    const read = <T>(signal: AbortSignal | undefined, get: (token: string, signal: AbortSignal) => Promise<T>) =>
-      this.read(generation, abort.signal, signal, get);
+    const read = <T>(signal: AbortSignal | undefined, get: (token: string, signal: AbortSignal) => Promise<T>,
+      permission?: 'accounts:read') => this.read(generation, abort.signal, signal, get, permission);
     this.publish({ status: 'authenticated', queryClient: query.client, reads: {
-      listAccounts: (params, signal) => read(signal, (accessToken, signal) => api.listAccounts({ accessToken, signal }, params)),
-      getAccount: (id, signal) => read(signal, (accessToken, signal) => api.getAccount(id, { accessToken, signal })),
+      listAccounts: (params, signal) => read(signal, (accessToken, signal) => api.listAccounts({ accessToken, signal }, params), 'accounts:read'),
+      getAccount: (id, signal) => read(signal, (accessToken, signal) => api.getAccount(id, { accessToken, signal }), 'accounts:read'),
       getTransferReceipt: (id, signal) => read(signal, (accessToken, signal) => api.getTransferReceipt(id, { accessToken, signal })),
     } });
     this.scheduleExpiry();
@@ -268,7 +268,7 @@ export class Session {
   };
 
   private async read<T>(generation: number, scope: AbortSignal, signal: AbortSignal | undefined,
-    get: (token: string, signal: AbortSignal) => Promise<T>): Promise<T> {
+    get: (token: string, signal: AbortSignal) => Promise<T>, permission?: 'accounts:read'): Promise<T> {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     const active = () => {
@@ -299,7 +299,15 @@ export class Session {
       return result;
     } catch (error) {
       active();
-      if (error instanceof BankingApiError && error.kind === 'unauthenticated') {
+      if (error instanceof BankingApiError && error.status === 403 && permission === 'accounts:read') {
+        // Account access is required for admission. Close the scope before waiting for vault cleanup.
+        const deniedGeneration = this.advanceGeneration();
+        this.forget();
+        this.publish({ status: 'signingOut' });
+        await this.queue(async () => {
+          if (deniedGeneration === this.generation) await this.clean(deniedGeneration, 'denied');
+        });
+      } else if (error instanceof BankingApiError && error.kind === 'unauthenticated') {
         await this.queue(async () => { if (!scope.aborted) await this.failed(generation, error); });
       }
       throw error;

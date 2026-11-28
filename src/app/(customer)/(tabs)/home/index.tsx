@@ -4,9 +4,9 @@ import { StyleSheet, View } from 'react-native';
 import { CustomerScreen } from '@/navigation/shell';
 import { previewBuild } from '@/auth/runtime';
 import { useSession } from '@/auth/use-session';
-import { AccountSummary } from '@/dashboard/account-summary';
+import { AccountSummary, maskedAccountReference } from '@/dashboard/account-summary';
 import { AccountsFeedback } from '@/dashboard/accounts-feedback';
-import { ledgerBalancesEnabled, totalAvailableMinor, useOwnedAccounts, type CustomerSession } from '@/dashboard/owned-accounts';
+import { ledgerBalancesEnabled, useOwnedAccounts, type CustomerSession } from '@/dashboard/owned-accounts';
 import { BalanceCard, BrandWordmark } from '@/ui/banking-components';
 import { Button } from '@/ui/button';
 import { TiwaloText } from '@/ui/tiwalo-text';
@@ -23,7 +23,7 @@ export default function Home() {
       <HomePreview>
         <CustomerScreen>
           <HomeHeader />
-          <BalanceCard label="Total available balance" amountState="Total unavailable" />
+          <BalanceCard label="Available balance" amountState="Balance unavailable" />
           <QuickActions />
         </CustomerScreen>
       </HomePreview>
@@ -37,17 +37,18 @@ function AuthenticatedHome({ session }: { session: CustomerSession }) {
   const accounts = useOwnedAccounts(session);
   const { query, firstPage, refresh } = accounts;
   const showBalances = ledgerBalancesEnabled();
-  const total = showBalances && firstPage && !query.isPending ? totalAvailableMinor(firstPage) : null;
+  const featuredAccount = firstPage?.accounts[0];
+  const featuredReference = featuredAccount && maskedAccountReference(featuredAccount.accountId);
 
   return (
     <CustomerScreen>
       <HomeHeader />
-      {total !== null
-        ? <BalanceCard label="Total available balance" minor={total} />
+      {showBalances && featuredAccount
+        ? <BalanceCard label="Available balance" minor={featuredAccount.availableBalanceMinor} description={featuredReference} />
         : <BalanceCard
-            label="Total available balance"
-            amountState={query.isPending ? 'Loading balance…' : 'Total unavailable'}
-            description={showBalances && firstPage?.nextCursor !== undefined ? 'View individual balances in Accounts.' : undefined}
+            label="Available balance"
+            amountState={query.isPending ? 'Loading balance…' : 'Balance unavailable'}
+            description={featuredReference}
           />}
       <QuickActions />
       <View style={styles.group}>

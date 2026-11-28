@@ -9,6 +9,7 @@ const messages = {
   http: 'The banking service could not fulfill the request.',
   'invalid-response': 'The banking service returned an unexpected response.',
   network: 'The banking service could not be reached.',
+  offline: 'The device is offline.',
   timeout: 'The banking request timed out.',
   canceled: 'The banking request was canceled.',
 } as const;
