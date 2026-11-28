@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { Icon } from './icon';
@@ -54,9 +55,10 @@ type AccountCardProps = {
   maskedReference: string;
   balance: BalanceCardProps;
   status?: StatusProps;
+  action?: ReactNode;
 };
 
-export function AccountCard({ label, maskedReference, balance, status }: AccountCardProps) {
+export function AccountCard({ label, maskedReference, balance, status, action }: AccountCardProps) {
   return (
     <View style={styles.card}>
       <View style={styles.row}>
@@ -74,6 +76,7 @@ export function AccountCard({ label, maskedReference, balance, status }: Account
         <TiwaloText variant="caption" tone="mutedOnCard">{balance.description}</TiwaloText>
       )}
       {status && <StatusBadge {...status} />}
+      {action}
     </View>
   );
 }

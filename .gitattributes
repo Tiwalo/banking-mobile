@@ -1,2 +1,3 @@
 api/openapi/banking-v1.yaml -text
 src/api/generated/* text eol=lf
+patches/expo-secure-store-58.0.3.patch text eol=lf

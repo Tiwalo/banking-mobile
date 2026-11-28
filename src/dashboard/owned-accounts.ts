@@ -1,29 +1,51 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, type InfiniteData } from '@tanstack/react-query';
 
-import type { components, operations } from '@/api/generated/banking';
+import type { components } from '@/api/generated/banking';
 import { BankingApiError } from '@/api/problem';
 import type { SessionView } from '@/auth/session';
-import { parsePhpMinor } from '@/ui/php-money';
+
+import { readAccountData } from './account-read';
 
 export type CustomerSession = Extract<SessionView, { status: 'authenticated' }>;
 export type OwnedAccount = components['schemas']['Account'];
-type AccountPage = operations['listAccounts']['responses'][200]['content']['application/json'];
+type AccountPage = Awaited<ReturnType<CustomerSession['reads']['listAccounts']>>;
 
 const queryKey = ['owned-accounts', { limit: 20 }] as const;
+
+export function discardUnavailableAccount(queryClient: CustomerSession['queryClient'], accountId: OwnedAccount['accountId']) {
+  const filters = { queryKey, exact: true };
+  const wasFetching = queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching';
+  // A pending page can otherwise restore the earlier pages it captured before the denial.
+  void queryClient.cancelQueries(filters);
+  const data = queryClient.getQueryData<InfiniteData<AccountPage, string | undefined>>(queryKey);
+  if (!data) {
+    if (wasFetching) void queryClient.refetchQueries({ ...filters, type: 'active' });
+    return;
+  }
+
+  const unavailableId = accountId.toLowerCase();
+  queryClient.setQueryData(queryKey, {
+    ...data,
+    pages: data.pages.map(page => ({
+      ...page,
+      accounts: page.accounts.filter(account => account.accountId.toLowerCase() !== unavailableId),
+    })),
+  });
+}
 
 export function useOwnedAccounts({ reads, queryClient }: CustomerSession) {
   const query = useInfiniteQuery({
     queryKey,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) => reads.listAccounts({ limit: queryKey[1].limit, cursor: pageParam }, signal),
+    queryFn: ({ pageParam, signal }) =>
+      readAccountData(() => reads.listAccounts({ limit: queryKey[1].limit, cursor: pageParam }, signal)),
     getNextPageParam: page => page.nextCursor,
     refetchOnMount: false,
     retryOnMount: false,
   });
 
-  const accessDenied = query.error instanceof BankingApiError && query.error.status === 403;
   const canceled = query.error instanceof BankingApiError && query.error.kind === 'canceled';
-  const firstPage = accessDenied ? undefined : query.data?.pages[0];
+  const firstPage = query.data?.pages[0];
 
   function refresh() {
     if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') return;
@@ -31,7 +53,7 @@ export function useOwnedAccounts({ reads, queryClient }: CustomerSession) {
   }
 
   async function loadMore() {
-    if (!query.hasNextPage || accessDenied || queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') return;
+    if (!query.hasNextPage || queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') return;
     try {
       await query.fetchNextPage({ cancelRefetch: false, throwOnError: true });
     } catch (error) {
@@ -43,26 +65,12 @@ export function useOwnedAccounts({ reads, queryClient }: CustomerSession) {
   }
 
   return {
-    query, firstPage, accessDenied, canceled, refresh, loadMore,
-    accounts: accessDenied ? [] : query.data?.pages.flatMap(page => page.accounts) ?? [],
+    query, firstPage, canceled, refresh, loadMore,
+    accounts: query.data?.pages.flatMap(page => page.accounts) ?? [],
   };
 }
 
 export function ledgerBalancesEnabled() {
   const apiBase = process.env.EXPO_PUBLIC_BANKING_API_BASE_URL;
   return Boolean(apiBase && apiBase === process.env.EXPO_PUBLIC_B3_VERIFIED_API_BASE_URL);
-}
-
-export function totalAvailableMinor(page: AccountPage): string | null {
-  if (page.nextCursor !== undefined || page.accounts.length === 0) return null;
-  const accountIds = new Set<string>();
-  let total = 0n;
-  for (const account of page.accounts) {
-    const minor = parsePhpMinor(account.availableBalanceMinor);
-    const id = account.accountId.toLowerCase();
-    if (account.currency !== 'PHP' || minor === null || accountIds.has(id)) return null;
-    accountIds.add(id);
-    total += BigInt(minor);
-  }
-  return parsePhpMinor(total.toString());
 }

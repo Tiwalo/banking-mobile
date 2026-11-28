@@ -17,3 +17,11 @@ Backend owns ledger, limits, ownership, statuses and financial data. PHP centavo
 - **Display name** · Identity and banking API owners need to approve a customer display-name field and its source. Home uses a generic welcome.
 - **Profile** · Banking API owner needs to publish the permitted read-only customer fields and authorization rules. Profile provides session controls.
 - **Recent transactions and Activity** · Banking API owner needs to publish an owner-scoped history query with ordering, pagination, and transaction display fields. Home omits recent rows and Activity explains the unavailability. Receipt lookup remains available only by a known transfer ID and cannot enumerate activity.
+
+## M3-02 customer transaction activity
+
+**Owner** `banking-core-api`. The mobile pin at `fc06aebdc53ae2e4a28e54aaeb875294e317e8c1` has no customer history, account-scoped activity, history filters, or general transaction details. Account paging lists deposit accounts. Receipt lookup resolves a known posted transfer for the initiating source owner.
+
+To enable activity, publish an immutable OpenAPI revision and verify a synthetic deployment with owner-scoped history and account scoping, stable row identity and server ordering, bounded pagination, and authorized display fields for incoming and outgoing entries and their statuses. Publish the supported filters and detail access rules before mobile exposes those controls.
+
+The Activity tab and successfully loaded owned-account details explain that transaction history is unavailable. Home retains its existing availability message. These surfaces issue no history or receipt requests for activity.

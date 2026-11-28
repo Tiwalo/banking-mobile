@@ -1,6 +1,7 @@
 import { BankingApiError } from '../src/api/problem';
 import { AuthError, redirectUri, type Grant, type Pending, type RecordData } from '../src/auth/protocol';
 import { Session } from '../src/auth/session';
+import { ownedAccount } from './fixtures/banking-api';
 
 const config = { issuer: 'https://issuer.example/realms/tiwalo', clientId: 'mobile', apiBase: 'https://api.example/api/v1' };
 const pending: Pending = { kind: 'pending', state: 'abc', nonce: 'n', verifier: 't'.repeat(43), deadline: 60_000, requireIssuer: false };
@@ -148,6 +149,32 @@ it('denies a customer on a 403 from the initial admission probe', async () => {
   expect(deps.refresh).not.toHaveBeenCalled();
 });
 
+it('clears cached account reads and fences in-flight replies when detail access is denied', async () => {
+  const { deps, session, active, saved } = setup();
+  await session.signIn();
+  const old = active();
+  const listKey = ['owned-accounts', { limit: 20 }];
+  const detailKey = ['owned-account', ownedAccount.accountId];
+  old.queryClient.setQueryData(listKey, { pages: [{ accounts: [ownedAccount] }], pageParams: [undefined] });
+  old.queryClient.setQueryData(detailKey, ownedAccount);
+
+  const late = deferred<{ accounts: never[] }>();
+  deps.api.listAccounts.mockReturnValueOnce(late.promise);
+  const pending = expect(old.reads.listAccounts()).rejects.toMatchObject({ kind: 'canceled' });
+  deps.api.getAccount.mockRejectedValueOnce(new BankingApiError('forbidden', 403));
+  await expect(old.reads.getAccount(ownedAccount.accountId)).rejects.toMatchObject({ kind: 'forbidden' });
+  expect(session.snapshot()).toEqual({ status: 'denied' });
+  expect(old.queryClient.getQueryCache().getAll()).toEqual([]);
+  expect(saved()).toBeNull();
+
+  late.resolve({ accounts: [] });
+  await pending;
+  await session.switchAccount();
+  expect(active().queryClient).not.toBe(old.queryClient);
+  expect(active().queryClient.getQueryCache().getAll()).toEqual([]);
+  await session.signOut();
+});
+
 it.each(['online', 'offline'])('attempts to revoke a memory-only token during %s sign-out', async connectivity => {
   const { deps, session, active } = setup();
   deps.exchange.mockResolvedValueOnce({ ...initial, refresh: undefined });
@@ -182,17 +209,26 @@ it('discards late responses and cached data across account switching', async () 
   await session.signIn();
   const old = active();
   old.queryClient.setQueryData(['account'], 'only-A');
+  const detailKey = ['owned-account', ownedAccount.accountId];
+  old.queryClient.setQueryData(detailKey, ownedAccount);
   const result = deferred<{ accounts: never[] }>();
+  const detailResult = deferred<typeof ownedAccount>();
   deps.api.listAccounts.mockImplementationOnce(() => result.promise);
+  deps.api.getAccount.mockReturnValueOnce(detailResult.promise);
   const read = old.reads.listAccounts();
+  const detail = old.reads.getAccount(ownedAccount.accountId);
   deps.exchange.mockResolvedValueOnce({ ...initial, subject: 'user-b', access: 'access-b', refresh: 'refresh-b' });
   deps.revoke.mockRejectedValueOnce(new Error('offline'));
   await session.switchAccount();
   result.resolve({ accounts: [] });
+  detailResult.resolve(ownedAccount);
   await expect(read).rejects.toMatchObject({ kind: 'canceled' });
+  await expect(detail).rejects.toMatchObject({ kind: 'canceled' });
   expect(old.queryClient.getQueryData(['account'])).toBeUndefined();
+  expect(old.queryClient.getQueryData(detailKey)).toBeUndefined();
   expect(active().queryClient).not.toBe(old.queryClient);
   expect(active().queryClient.getQueryData(['account'])).toBeUndefined();
+  expect(active().queryClient.getQueryData(detailKey)).toBeUndefined();
   await session.signOut();
 });
 
