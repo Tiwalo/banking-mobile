@@ -93,7 +93,10 @@ test('reads only the requested account and known receipt', async () => {
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
     `${baseUrl}/accounts/${ownedAccount.accountId}`, `${baseUrl}/transfers/${postedReceipt.transferId}`,
   ]);
-  expect(Object.keys(api).sort()).toEqual(['getAccount', 'getTransferReceipt', 'listAccounts']);
+  const { sourceAccountId, recipientReference, currency, amountMinor } = postedReceipt;
+  await expect(api.createInternalTransfer({ sourceAccountId, recipientReference, currency, amountMinor }, 'test-key', request))
+    .rejects.toMatchObject({ kind: 'configuration' });
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 test('rejects invalid IDs, pagination and absent bearer before dispatch', async () => {

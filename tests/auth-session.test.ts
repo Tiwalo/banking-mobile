@@ -1,8 +1,11 @@
 import { BankingApiError } from '../src/api/problem';
+import type { TransferRequest, TransferResponse } from '../src/api/transfer-response';
 import { AuthError, redirectUri, type Grant, type Pending, type RecordData } from '../src/auth/protocol';
 import { Session } from '../src/auth/session';
+import { createTransferStore } from '../src/transfers/store';
 import { ownedAccount } from './fixtures/banking-api';
 
+const { createHash } = jest.requireActual('node:crypto');
 const config = { issuer: 'https://issuer.example/realms/tiwalo', clientId: 'mobile', apiBase: 'https://api.example/api/v1' };
 const pending: Pending = { kind: 'pending', state: 'abc', nonce: 'n', verifier: 't'.repeat(43), deadline: 60_000, requireIssuer: false };
 const link = redirectUri + '?code=c&state=abc';
@@ -16,13 +19,25 @@ function deferred<T>() {
 function setup(record: RecordData | null = null) {
   let saved = record;
   let time = 1000;
+  const values = new Map<string, string>();
   const deps = {
     now: () => time, random: async () => 'marker',
     vault: {
       start: jest.fn(), invalidate: jest.fn(), erase: jest.fn(async () => { saved = null; }),
       load: jest.fn(async () => saved), save: jest.fn(async (data: RecordData) => { saved = data; }),
     },
-    api: { listAccounts: jest.fn(async () => ({ accounts: [] })), getAccount: jest.fn(), getTransferReceipt: jest.fn() },
+    api: {
+      listAccounts: jest.fn(async () => ({ accounts: [] })), getAccount: jest.fn(), getTransferReceipt: jest.fn(),
+      createInternalTransfer: jest.fn<Promise<TransferResponse>, [TransferRequest, string, { accessToken: string; signal?: AbortSignal }]>(),
+    },
+    transfers: {
+      post: undefined, postsEnabled: true, readsEnabled: true,
+      store: createTransferStore({
+        read: async key => values.get(key) ?? null,
+        write: async (key, value) => { values.set(key, value); },
+        remove: async key => { values.delete(key); },
+      }, async value => createHash('sha256').update(value).digest('hex')),
+    },
     prepare: jest.fn(async () => ({ url: 'https://issuer.example/login', pending })),
     browse: jest.fn<Promise<string | null>, [string]>(async () => link),
     exchange: jest.fn(async () => initial),
@@ -37,6 +52,33 @@ function setup(record: RecordData | null = null) {
   }
   return { session, deps, active, saved: () => saved, advance: (now: number) => { time = now; } };
 }
+
+it('never refreshes and resends a command after 401, and requires a fresh same-actor action after expiry', async () => {
+  const { session, active, deps, advance } = setup();
+  const request: TransferRequest = {
+    sourceAccountId: ownedAccount.accountId, recipientReference: 'test-ref', amountMinor: '100', currency: 'PHP',
+  };
+  await session.signIn();
+  await jest.advanceTimersByTimeAsync(0);
+  const a = active().transfers!;
+  deps.api.createInternalTransfer.mockResolvedValueOnce({ kind: 'unauthenticated' });
+  await a.review(request)!.confirm();
+  expect(a.snapshot()).toMatchObject({ kind: 'unresolved', access: 'unauthenticated' });
+  expect(deps.refresh).not.toHaveBeenCalled();
+  expect(deps.api.createInternalTransfer).toHaveBeenCalledTimes(1);
+  advance(initial.expires);
+  session.foreground();
+  await jest.advanceTimersByTimeAsync(0);
+  const next = active().transfers!;
+  expect(next).not.toBe(a);
+  expect(next.snapshot()).toMatchObject({ kind: 'unresolved', request });
+  expect(deps.api.createInternalTransfer).toHaveBeenCalledTimes(1);
+  deps.api.createInternalTransfer.mockResolvedValueOnce({ kind: 'declined', code: 'INSUFFICIENT_FUNDS' });
+  await next.replay(next.snapshot());
+  expect(deps.api.createInternalTransfer.mock.calls.map(([body, key, options]) => [body, key, options.accessToken]))
+    .toEqual([[request, 'marker', initial.access], [request, 'marker', 'renewed']]);
+  await session.signOut();
+});
 
 afterEach(() => jest.useRealTimers());
 beforeEach(() => jest.useFakeTimers());

@@ -2,14 +2,17 @@ import { fetch as expoFetch } from 'expo/fetch';
 import { Platform } from 'react-native';
 
 import type { operations, paths } from './generated/banking';
-import { isAccount, isAccountLimit, isAccountPage, isCursor, isId, isTransferReceipt } from './generated/validate.cjs';
+import { isAccount, isAccountLimit, isAccountPage, isCursor, isId, isIdempotencyKey, isTransferReceipt, isTransferRequest } from './generated/validate.cjs';
 import { BankingApiError, readProblem } from './problem';
+import { interpretTransferResponse, type TransferRequest } from './transfer-response';
 
 type AccountQuery = NonNullable<operations['listAccounts']['parameters']['query']>;
 type AccountId = operations['getAccount']['parameters']['path']['accountId'];
 type TransferId = operations['getTransferReceipt']['parameters']['path']['transferId'];
 type ReadResponse = Pick<Response, 'status' | 'text'> & { headers: Pick<Headers, 'get'> };
 export type BankingFetch = (url: string, init: RequestInit) => Promise<ReadResponse>;
+export type TransferPost = (url: string, accessToken: string, key: string, body: string, signal: AbortSignal) => Promise<ReadResponse>;
+type IdempotencyKey = operations['createInternalTransfer']['parameters']['header']['Idempotency-Key'];
 
 type RequestOptions = {
   accessToken: string;
@@ -77,7 +80,7 @@ function parseJson(body: string): unknown {
   }
 }
 
-export function createBankingApi(options: { baseUrl?: string; fetch?: BankingFetch } = {}) {
+export function createBankingApi(options: { baseUrl?: string; fetch?: BankingFetch; postTransfer?: TransferPost } = {}) {
   const baseUrl = resolveBaseUrl(options.baseUrl ?? process.env.EXPO_PUBLIC_BANKING_API_BASE_URL);
   const fetch = options.fetch ?? expoFetch;
 
@@ -150,6 +153,23 @@ export function createBankingApi(options: { baseUrl?: string; fetch?: BankingFet
       const receipt = await read(path.replace('{transferId}', encodeURIComponent(transferId)), request, isTransferReceipt, true);
       if (receipt.transferId.toLowerCase() !== transferId.toLowerCase()) throw new BankingApiError('invalid-response', 200);
       return receipt;
+    },
+
+    async createInternalTransfer(transfer: TransferRequest, key: IdempotencyKey, { accessToken, signal }: RequestOptions) {
+      const post = options.postTransfer;
+      if (!post) throw new BankingApiError('configuration');
+      if (!isIdempotencyKey(key) || !isTransferRequest(transfer) || /[\uD800-\uDFFF]/u.test(transfer.recipientReference)) {
+        throw new BankingApiError('invalid-request');
+      }
+      if (!/^[A-Za-z0-9._~+/-]+=*$/.test(accessToken)) throw new BankingApiError('unauthenticated');
+
+      const path: keyof paths = '/transfers';
+      return withDeadline(signal, async requestSignal => {
+        const response = await post(baseUrl + path, accessToken, key, JSON.stringify(transfer), requestSignal);
+        const mediaType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+        const body = parseJson(await response.text());
+        return interpretTransferResponse(transfer, response.status, mediaType, body, response.headers.get('location'));
+      });
     },
   };
 }

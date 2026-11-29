@@ -6,6 +6,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { fetch as expoFetch } from 'expo/fetch';
 
 import { createBankingApi } from '@/api/banking-api';
+import { nativeTransfers } from '@/transfers/native';
 import { colors } from '@/ui/tokens';
 import { AuthError, object, readDiscovery, readGrant, redirectUri, requestLifetime, type AuthConfig, type Pending, type Recovery } from './protocol';
 import { createVault } from './vault';
@@ -57,7 +58,8 @@ export function nativeDependencies(config: AuthConfig) {
     write: value => SecureStore.setItemAsync(key, value, options),
     remove: () => SecureStore.deleteItemAsync(key, options),
   });
-  const api = createBankingApi({ baseUrl: config.apiBase });
+  const transfers = nativeTransfers(config.apiBase);
+  const api = createBankingApi({ baseUrl: config.apiBase, postTransfer: transfers.post });
   async function discover(signal?: AbortSignal) {
     return readDiscovery(await request(config.issuer + '/.well-known/openid-configuration', signal), config);
   }
@@ -67,7 +69,7 @@ export function nativeDependencies(config: AuthConfig) {
     return readGrant(body, config, nonce, Date.now(), previous);
   }
   return {
-    vault, api, now: Date.now, random,
+    vault, api, transfers, now: Date.now, random,
     async prepare(signal: AbortSignal) {
       const discovery = await discover(signal);
       const state = await random();

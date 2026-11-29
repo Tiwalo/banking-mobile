@@ -50,7 +50,7 @@ function AuthenticatedHome({ session }: { session: CustomerSession }) {
             amountState={query.isPending ? 'Loading balance…' : 'Balance unavailable'}
             description={featuredReference}
           />}
-      <QuickActions />
+      <QuickActions sending={session.transfers?.postsEnabled} />
       <View style={styles.group}>
         <TiwaloText accessibilityRole="header" variant="heading">My accounts</TiwaloText>
         <AccountsFeedback {...accounts} />
@@ -77,14 +77,14 @@ function HomeHeader() {
   );
 }
 
-function QuickActions() {
+function QuickActions({ sending = false }: { sending?: boolean }) {
   const router = useRouter();
   return (
     <View style={styles.group}>
       <TiwaloText accessibilityRole="header" variant="heading">Quick actions</TiwaloText>
       <Button label="View accounts" onPress={() => router.navigate('/accounts')} />
-      <Button label="Send money" variant="secondary" disabled />
-      <TiwaloText>Transfers are unavailable in this build.</TiwaloText>
+      <Button label="Send money" variant="secondary" disabled={!sending} onPress={() => router.navigate('/send')} />
+      {!sending && <TiwaloText>Transfers are unavailable in this build.</TiwaloText>}
       <Button label="View activity" variant="secondary" disabled />
       <TiwaloText>Transaction history is unavailable.</TiwaloText>
     </View>

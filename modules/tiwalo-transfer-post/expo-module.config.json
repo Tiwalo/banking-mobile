@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["TiwaloTransferPostModule"] },
+  "android": { "modules": ["com.tiwalo.transferpost.TiwaloTransferPostModule"] }
+}

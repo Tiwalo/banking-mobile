@@ -1,11 +1,12 @@
-import { type ComponentRef, useCallback, useEffect, useRef } from 'react';
+import { type ComponentRef, type RefObject, useCallback, useEffect, useRef } from 'react';
 import { Keyboard, type ScrollView, type View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { space } from './tokens';
 
-export function useAndroidFieldReveal() {
-  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+export function useAndroidFieldReveal(sharedScrollRef?: RefObject<ComponentRef<typeof ScrollView> | null>) {
+  const ownScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const scrollRef = sharedScrollRef ?? ownScrollRef;
   const fieldRef = useRef<ComponentRef<typeof View>>(null);
   const focused = useRef(false);
   const { top } = useSafeAreaInsets();
@@ -34,7 +35,7 @@ export function useAndroidFieldReveal() {
         });
       });
     });
-  }, [top]);
+  }, [scrollRef, top]);
 
   useEffect(() => {
     if (process.env.EXPO_OS !== 'android') return;

@@ -4,10 +4,12 @@ import { router } from 'expo-router';
 import { renderRouter, screen, testRouter } from 'expo-router/testing-library';
 
 import { BankingApiError } from '../src/api/problem';
+import type { TransferRequest, TransferResponse } from '../src/api/transfer-response';
 import * as runtime from '../src/auth/runtime';
 import { Session } from '../src/auth/session';
 import { redirectUri, type Pending } from '../src/auth/protocol';
 import { redirectSystemPath } from '../src/app/+native-intent';
+import { createTransferStore } from '../src/transfers/store';
 import { accountPage, ownedAccount } from './fixtures/banking-api';
 
 jest.mock('expo-font', () => ({ useFonts: () => [true, null] }));
@@ -17,20 +19,82 @@ jest.setTimeout(45_000);
 type ListAccounts = ConstructorParameters<typeof Session>[1]['api']['listAccounts'];
 type GetAccount = ConstructorParameters<typeof Session>[1]['api']['getAccount'];
 type GetTransferReceipt = ConstructorParameters<typeof Session>[1]['api']['getTransferReceipt'];
+type CreateTransfer = NonNullable<ConstructorParameters<typeof Session>[1]['api']['createInternalTransfer']>;
 
-function createSession(listAccounts: ListAccounts, getAccount: GetAccount = jest.fn(), getTransferReceipt: GetTransferReceipt = jest.fn()) {
+function createSession(
+  listAccounts: ListAccounts,
+  getAccount: GetAccount = jest.fn(),
+  getTransferReceipt: GetTransferReceipt = jest.fn(),
+  createInternalTransfer?: CreateTransfer,
+) {
   const config = { issuer: 'https://identity.example/realms/test', clientId: 'mobile', apiBase: 'https://api.example/api/v1' };
   const pending: Pending = { kind: 'pending', state: 's', nonce: 'n', verifier: 'v'.repeat(43), deadline: Date.now() + 600_000, requireIssuer: false };
   const grant = { access: 'access-a', subject: 'a', nonce: 'n', expires: Date.now() + 300_000 };
+  const values = new Map<string, string>();
+  const { createHash } = jest.requireActual('node:crypto');
   return new Session(config, {
     vault: { load: async () => null, start: jest.fn(), save: jest.fn(), erase: jest.fn(), invalidate: jest.fn() },
-    api: { listAccounts, getAccount, getTransferReceipt },
+    api: { listAccounts, getAccount, getTransferReceipt, createInternalTransfer },
+    transfers: createInternalTransfer && {
+      post: undefined, postsEnabled: true, readsEnabled: true,
+      store: createTransferStore({
+        read: async key => values.get(key) ?? null,
+        write: async (key, value) => { values.set(key, value); },
+        remove: async key => { values.delete(key); },
+      }, async value => createHash('sha256').update(value).digest('hex')),
+    },
     prepare: async () => ({ pending, url: 'https://identity.example/login' }),
     browse: async () => redirectUri + '?state=s&code=c', exchange: async () => grant,
     revoke: jest.fn(async () => {}), refresh: jest.fn(),
     random: async () => 'marker', now: Date.now,
   });
 }
+
+it('shows the recovered result while a draft is open and opens the authorized receipt without putting its ID in the route', async () => {
+  const request: TransferRequest = {
+    sourceAccountId: ownedAccount.accountId, recipientReference: 'rcp_Exact', amountMinor: '2500', currency: 'PHP',
+  };
+  const receipt = {
+    ...request, transferId: '00000000-0000-4000-8000-000000000987', status: 'POSTED' as const,
+    postedAt: '2016-12-31T23:59:60Z',
+  };
+  const post = jest.fn<Promise<TransferResponse>, Parameters<CreateTransfer>>()
+    .mockResolvedValueOnce({ kind: 'unknown' }).mockResolvedValueOnce({ kind: 'posted', receipt });
+  const getReceipt = jest.fn(async () => receipt);
+  const session = createSession(async () => accountPage, jest.fn(), getReceipt, post);
+  const live = jest.spyOn(runtime, 'nativeSession').mockReturnValue(session);
+  const press = async (name: string) => { await fireEvent.press(screen.getByRole('button', { name })); };
+  try {
+    await renderRouter('./src/app');
+    await signIn();
+    await testRouter.navigate('/receipts/details');
+    await waitFor(() => expect(screen.getByText('Receipt unavailable')).toBeOnTheScreen());
+    expect(getReceipt).not.toHaveBeenCalled();
+    await testRouter.navigate('/send');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Account ending in 0001' })).toBeOnTheScreen());
+    await press('Account ending in 0001');
+    await fireEvent.changeText(screen.getByLabelText('Recipient reference'), request.recipientReference);
+    await fireEvent.changeText(screen.getByLabelText('Amount, in Philippine pesos'), '25');
+    await press('Review transfer');
+    await press('Confirm simulated transfer');
+    await waitFor(() => expect(screen.getByText('Transfer outcome unknown')).toBeOnTheScreen());
+    await press('Edit draft');
+    expect(screen.getByLabelText('Recipient reference')).toHaveDisplayValue(request.recipientReference);
+    expect(screen.queryByRole('button', { name: 'Review transfer' })).toBeNull();
+    await press('Retry original transfer');
+    await waitFor(() => expect(screen.getByText('Simulated transfer posted')).toBeOnTheScreen());
+    expect(screen.queryByRole('button', { name: 'Review transfer' })).toBeNull();
+    expect(post.mock.calls.map(([body, key]) => [body, key])).toEqual([[request, 'marker'], [request, 'marker']]);
+    await press('View receipt');
+    await waitFor(() => expect(screen.getByText('Simulated transfer receipt')).toBeOnTheScreen());
+    expect(screen).toHavePathname('/receipts/details');
+    expect(screen.getByText(receipt.postedAt)).toBeOnTheScreen();
+    expect(getReceipt).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(() => session.signOut());
+    live.mockRestore();
+  }
+});
 
 async function signIn() {
   await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeOnTheScreen());

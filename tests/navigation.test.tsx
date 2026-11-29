@@ -40,6 +40,7 @@ it.each([
   '/activity',
   '/profile',
   '/receipts/demo-navigation-receipt',
+  '/receipts/demo-send-receipt',
   '/component-gallery',
 ])('shows only public entry at production launch from %s', async (initialUrl) => {
   environment.__DEV__ = false;
@@ -92,11 +93,22 @@ it('pops account details to Accounts and a sample receipt to Send', async () => 
   expect(screen).toHavePathname('/accounts');
 
   await fireEvent.press(screen.getByRole(tabRole, { name: 'Send' }));
-  await pressButton('Open sample receipt');
-  expect(screen).toHavePathname('/receipts/demo-navigation-receipt');
-  expect(screen.getByText('Example only')).toBeOnTheScreen();
+  await testRouter.push('/receipts/demo-send-receipt');
+  expect(screen.getByText('Receipt unavailable')).toBeOnTheScreen();
+  await testRouter.back();
+  await pressButton('Account ending in 0101');
+  await fireEvent.changeText(screen.getByLabelText('Recipient reference'), 'rcp_demo_birch');
+  await fireEvent.changeText(screen.getByLabelText('Amount, in Philippine pesos'), '125.50');
+  await pressButton('Review transfer');
+  await pressButton('Confirm simulated transfer');
+  await waitFor(() => expect(screen.getByText('Simulated transfer posted')).toBeOnTheScreen(), { timeout: 3000 });
+  await pressButton('View sample receipt');
+  expect(screen).toHavePathname('/receipts/demo-send-receipt');
+  expect(screen.getByText('Sample transfer receipt')).toBeOnTheScreen();
+  expect(screen.getByText('₱125.50')).toBeOnTheScreen();
   await testRouter.back();
   expect(screen).toHavePathname('/send');
+  expect(screen.getByText('Simulated transfer posted')).toBeOnTheScreen();
 });
 
 it('reports unknown references without echoing them and closes preview access on exit', async () => {

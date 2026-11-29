@@ -1,9 +1,14 @@
 import { BankingApiError } from '@/api/problem';
 import { createBankingQueryClient } from '@/api/query-client';
+import { createTransferAttempt, type TransferAttempt } from '@/transfers/attempt';
 import type { Dependencies } from './native';
 import { AuthError, callbackCode, type AuthConfig, type Grant, type Pending, type Recovery } from './protocol';
 
 type Api = Dependencies['api'];
+type SessionDependencies = Omit<Dependencies, 'transfers' | 'api'> & {
+  transfers?: Dependencies['transfers'];
+  api: Omit<Api, 'createInternalTransfer'> & Partial<Pick<Api, 'createInternalTransfer'>>;
+};
 type ScopedApi = {
   listAccounts(query?: Parameters<Api['listAccounts']>[1], signal?: AbortSignal): ReturnType<Api['listAccounts']>;
   getAccount(id: string, signal?: AbortSignal): ReturnType<Api['getAccount']>;
@@ -11,7 +16,7 @@ type ScopedApi = {
 };
 export type SessionView = { status: 'unconfigured' | 'restoring' | 'signedOut' | 'authorizing' | 'interrupted' |
   'invalid' | 'retry' | 'denied' | 'cleanup' | 'signingOut' } |
-  { status: 'authenticated'; reads: ScopedApi; queryClient: ReturnType<typeof createBankingQueryClient>['client'] };
+  { status: 'authenticated'; reads: ScopedApi; queryClient: ReturnType<typeof createBankingQueryClient>['client']; transfers?: TransferAttempt };
 
 export class Session {
   private view: SessionView = { status: 'restoring' };
@@ -27,7 +32,7 @@ export class Session {
   private expiry?: ReturnType<typeof setTimeout>;
   private refreshing?: Promise<void>;
 
-  constructor(private config: AuthConfig, private deps: Dependencies) {}
+  constructor(private config: AuthConfig, private deps: SessionDependencies) {}
 
   snapshot = () => this.view;
   subscribe = (listener: () => void) => {
@@ -220,11 +225,40 @@ export class Session {
     const api = this.deps.api;
     const read = <T>(signal: AbortSignal | undefined, get: (token: string, signal: AbortSignal) => Promise<T>,
       permission?: 'accounts:read') => this.read(generation, abort.signal, signal, get, permission);
-    this.publish({ status: 'authenticated', queryClient: query.client, reads: {
+    const getTransferReceipt: ScopedApi['getTransferReceipt'] =
+      (id, signal) => read(signal, (accessToken, signal) => api.getTransferReceipt(id, { accessToken, signal }));
+    const transferConfig = this.deps.transfers;
+    const command = api.createInternalTransfer;
+    const transfers = transferConfig && command ? createTransferAttempt({
+      store: transferConfig.store(JSON.stringify([this.config.issuer, this.grant.subject, this.config.apiBase, this.config.clientId])),
+      signal: abort.signal,
+      postsEnabled: transferConfig.postsEnabled,
+      readsEnabled: transferConfig.readsEnabled,
+      randomKey: this.deps.random,
+      post: (request, key) => {
+        // The read wrapper can replay after a 401. A command gets one dispatch.
+        this.check(generation);
+        if (abort.signal.aborted || !this.grant || this.grant.expires <= this.deps.now()) {
+          return Promise.resolve({ kind: 'unauthenticated' });
+        }
+        return command(request, key, { accessToken: this.grant.access, signal: abort.signal });
+      },
+      getReceipt: id => getTransferReceipt(id, abort.signal),
+      posted: () => {
+        if (abort.signal.aborted) return;
+        const accountReads = { predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+          queryKey[0] === 'owned-accounts' || queryKey[0] === 'owned-account' };
+        void query.client.cancelQueries(accountReads).then(() => {
+          if (!abort.signal.aborted) return query.client.invalidateQueries(accountReads);
+        });
+      },
+    }) : undefined;
+    this.publish({ status: 'authenticated', queryClient: query.client, transfers, reads: {
       listAccounts: (params, signal) => read(signal, (accessToken, signal) => api.listAccounts({ accessToken, signal }, params), 'accounts:read'),
       getAccount: (id, signal) => read(signal, (accessToken, signal) => api.getAccount(id, { accessToken, signal }), 'accounts:read'),
-      getTransferReceipt: (id, signal) => read(signal, (accessToken, signal) => api.getTransferReceipt(id, { accessToken, signal })),
+      getTransferReceipt,
     } });
+    void transfers?.restore();
     this.scheduleExpiry();
   }
 

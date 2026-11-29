@@ -16,9 +16,13 @@ type TextFieldProps = {
   onChangeText: (text: string) => void;
   hint?: string;
   error?: string;
+  announceError?: boolean;
   disabled?: boolean;
   placeholder?: string;
   inputMode?: TextInputProps['inputMode'];
+  autoCapitalize?: TextInputProps['autoCapitalize'];
+  autoCorrect?: TextInputProps['autoCorrect'];
+  multiline?: TextInputProps['multiline'];
   onBlur?: TextInputProps['onBlur'];
   onFocus?: TextInputProps['onFocus'];
 };
@@ -37,9 +41,13 @@ function Field({
   onChangeText,
   hint,
   error,
+  announceError = true,
   disabled = false,
   placeholder,
   inputMode,
+  autoCapitalize,
+  autoCorrect,
+  multiline,
   onBlur,
   onFocus,
   money = false,
@@ -55,11 +63,11 @@ function Field({
   } : undefined;
 
   useEffect(() => {
-    if (process.env.EXPO_OS === 'ios' && error && error !== previousError.current) {
+    if (announceError && process.env.EXPO_OS === 'ios' && error && error !== previousError.current) {
       AccessibilityInfo.announceForAccessibility(error);
     }
     previousError.current = error;
-  }, [error]);
+  }, [announceError, error]);
 
   return (
     <View style={styles.field}>
@@ -76,9 +84,11 @@ function Field({
           accessibilityLabel={money ? label + ', in Philippine pesos' : label}
           accessibilityHint={error ?? hint}
           accessibilityState={{ disabled }}
-          autoCorrect={money ? false : undefined}
+          autoCapitalize={autoCapitalize}
+          autoCorrect={money ? false : autoCorrect}
           editable={!disabled}
           inputMode={inputMode}
+          multiline={multiline}
           onBlur={(event) => {
             setFocused(false);
             onBlur?.(event);
@@ -96,7 +106,7 @@ function Field({
       </View>
       {!!hint && <TiwaloText nativeID={hintId} variant="caption">{hint}</TiwaloText>}
       {!!error && (
-        <TiwaloText nativeID={errorId} variant="caption" tone="error" accessibilityLiveRegion="polite" selectable>
+        <TiwaloText nativeID={errorId} variant="caption" tone="error" accessibilityLiveRegion={announceError ? 'polite' : 'none'} selectable>
           {error}
         </TiwaloText>
       )}

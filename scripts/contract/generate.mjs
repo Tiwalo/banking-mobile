@@ -56,15 +56,22 @@ const validators = {
   isCursor: ['/components/schemas/Cursor', 'Cursor'],
   isAccountPage: [`${accountList}/responses/200/content/application~1json/schema`, 'AccountPage'],
   isAccount: ['/components/schemas/Account', 'Account'],
+  isRecipientReference: ['/components/schemas/RecipientReference', 'RecipientReference'],
+  isTransferRequest: ['/components/schemas/TransferRequest', 'TransferRequest'],
   isTransferReceipt: ['/components/schemas/TransferReceipt', 'TransferReceipt'],
+  isIdempotencyKey: [`${transferPost}/parameters/0/schema`, 'IdempotencyKey'],
   isProblem: ['/components/schemas/Problem', 'Problem'],
 };
 const accountLimit = spec.paths['/accounts'].get.parameters[0];
+const idempotencyKey = spec.paths['/transfers'].post.parameters[0];
 if (accountLimit?.name !== 'limit' || accountLimit.in !== 'query') {
   throw new Error('The account limit schema moved. Update the generated validator pointer.');
 }
+if (idempotencyKey?.name !== 'Idempotency-Key' || idempotencyKey.in !== 'header') {
+  throw new Error('The transfer idempotency header schema moved.');
+}
 
-// Exercise the pinned POST examples offline, without exposing a mutation.
+// Exercise the pinned POST examples offline.
 const transfer = spec.paths['/transfers'].post;
 const fixtureSchemas = {
   transferRequest: [
@@ -120,7 +127,8 @@ await output('validate.d.cts', header + [
   '',
   "type AccountPage = operations['listAccounts']['responses'][200]['content']['application/json'];",
   "type AccountLimit = NonNullable<NonNullable<operations['listAccounts']['parameters']['query']>['limit']>;",
-  ...['Id', 'Cursor', 'Account', 'TransferReceipt', 'Problem'].map((type) => (
+  "type IdempotencyKey = operations['createInternalTransfer']['parameters']['header']['Idempotency-Key'];",
+  ...['Id', 'Cursor', 'Account', 'RecipientReference', 'TransferRequest', 'TransferReceipt', 'Problem'].map((type) => (
     `type ${type} = components['schemas']['${type}'];`
   )),
   '',
